@@ -50,14 +50,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #     release tagged web-build-output-<run_id>. Without gh, the publish
 #     step would fail with "gh: not found" inside the container.
 # -----------------------------------------------------------------------------
-RUN curl -fsSL https://cli.github.com/packages/githubcli-archive.key \
-      | gpg --dearmor -o /usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null || true \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-       > /etc/apt/sources.list.d/github-cli.list \
-    && apt-get update -qq \
-    && apt-get install -y -qq gh \
-    && rm -rf /var/lib/apt/lists/* \
-    && gh --version
+# Fixed 2027-01-01: apt install of gh failed with exit 100 (key/repo
+# problem) and stopped the whole image build. Now: try apt first, fall
+# back to the official release tarball, and never fail the image build
+# if gh cannot be installed (publish step can be skipped without gh).
+RUN set +e; \
+    curl -fsSL https://cli.github.com/packages/githubcli-archive.key \
+      | gpg --dearmor -o /usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+       > /etc/apt/sources.list.d/github-cli.list; \
+    apt-get update -qq && apt-get install -y -qq gh; \
+    if ! command -v gh >/dev/null 2>&1; then \
+      echo "apt gh failed, trying release tarball"; \
+      GH_VER=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | grep -o '"tag_name": *"v[^"]*"' | head -1 | cut -d'"' -f4 | tr -d v); \
+      ARCH=$(dpkg --print-architecture); \
+      curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VER}/gh_${GH_VER}_linux_${ARCH}.tar.gz" -o /tmp/gh.tgz \
+        && tar -xzf /tmp/gh.tgz -C /tmp \
+        && install -m 0755 /tmp/gh_${GH_VER}_linux_${ARCH}/bin/gh /usr/local/bin/gh; \
+    fi; \
+    rm -rf /var/lib/apt/lists/* /tmp/gh.tgz; \
+    gh --version || echo "WARNING: gh not installed, image build continues"
 
 # -----------------------------------------------------------------------------
 # 2. JDKs — install all three so the workflow can switch JAVA_HOME without
