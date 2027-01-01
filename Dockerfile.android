@@ -76,9 +76,22 @@ RUN set +e; \
 #    needing actions/setup-java (which re-downloads ~200 MB every build).
 #    Default JAVA_HOME points to JDK 17 (the AGP 8.x requirement).
 # -----------------------------------------------------------------------------
+# Fixed 2027-01-01 (2nd failure): Ubuntu 22.04 apt has no openjdk-8-jdk,
+# so the whole install failed. JDK 11/17 come from apt; JDK 8 comes from
+# the official Temurin 8 tarball. If JDK 8 cannot be installed, warn and
+# continue — old projects needing JDK 8 will fail clearly, image still builds.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      openjdk-8-jdk openjdk-11-jdk openjdk-17-jdk \
+      openjdk-11-jdk openjdk-17-jdk \
     && rm -rf /var/lib/apt/lists/*
+RUN set +e; \
+    ARCH=$(dpkg --print-architecture); \
+    case "$ARCH" in amd64) TARCH=x64 ;; arm64) TARCH=aarch64 ;; *) TARCH=$ARCH ;; esac; \
+    mkdir -p /usr/lib/jvm/java-8-openjdk-amd64; \
+    curl -fsSL "https://api.adoptium.net/v3/binary/latest/8/ga/linux/${TARCH}/jdk/hotspot/normal/eclipse" -o /tmp/jdk8.tgz \
+      && tar -xzf /tmp/jdk8.tgz -C /usr/lib/jvm/java-8-openjdk-amd64 --strip-components=1; \
+    rm -f /tmp/jdk8.tgz; \
+    /usr/lib/jvm/java-8-openjdk-amd64/bin/java -version \
+      || echo "WARNING: JDK 8 not installed, image build continues"
 
 ENV JAVA_HOME_8=/usr/lib/jvm/java-8-openjdk-amd64
 ENV JAVA_HOME_11=/usr/lib/jvm/java-11-openjdk-amd64
@@ -190,7 +203,7 @@ WORKDIR /github/workspace
 
 # Sanity check: print installed versions for build logs.
 RUN echo "=== AndroidForge build-env ===" && \
-    echo "JDK 8:    $(java -version 2>&1 | head -1) at $JAVA_HOME_8" && \
+    echo "JDK 8:    $($JAVA_HOME_8/bin/java -version 2>&1 | head -1) at $JAVA_HOME_8" && \
     echo "JDK 11:   $($JAVA_HOME_11/bin/java -version 2>&1 | head -1) at $JAVA_HOME_11" && \
     echo "JDK 17:   $($JAVA_HOME_17/bin/java -version 2>&1 | head -1) at $JAVA_HOME_17" && \
     echo "Gradle:   $(gradle --version | grep 'Gradle ' | head -1)" && \
